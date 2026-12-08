@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Leroy Cam</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#0b1020;color:#f4f6ff;min-height:100vh;display:grid;place-items:center;padding:20px}
+main{width:min(680px,100%);background:#151d33;border:1px solid #2b3858;border-radius:22px;padding:24px;box-shadow:0 20px 60px #0006}
+h1{margin:0 0 6px;font-size:30px}.muted{color:#b5c0da;margin-top:0}
+.notice{background:#222f4b;border-radius:12px;padding:12px;color:#dce6ff;font-size:14px;line-height:1.5}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+button,input{font:inherit;border-radius:11px;padding:12px 14px;border:1px solid #526487}
+button{background:#78a6ff;color:#081326;font-weight:700;cursor:pointer;border:0}
+button.secondary{background:#293957;color:#f4f6ff;border:1px solid #526487}
+input{background:#0c1428;color:white;min-width:0;flex:1;text-transform:uppercase}
+video{width:100%;max-height:420px;background:#05070c;border-radius:14px;margin-top:12px;object-fit:contain}
+#status{margin:12px 0;color:#bcd0ff;min-height:24px}
+.hidden{display:none}.code{font-size:25px;letter-spacing:5px;font-weight:800}
+small{color:#aebbd6}
+</style>
+</head>
+<body>
+<main>
+  <h1>📷 Leroy Cam</h1>
+  <p class="muted">İzinli ve görünür canlı görüntü paylaşımı</p>
+  <div class="notice">
+    Kamera yalnızca bu sayfada <b>“Kamerayı başlat ve paylaş”</b> düğmesine bastığında açılır.
+    Tarayıcının kamera göstergesi açık kalır. Paylaşımı istediğin an durdurabilirsin.
+    Bu sayfa gizli izleme yapmaz.
+  </div>
+
+  <section id="createSection">
+    <h3>Kamera paylaşan telefon</h3>
+    <p>Bir oda oluştur, çıkan kodu izlemek istediğin diğer telefona gönder.</p>
+    <button id="createBtn">Oda oluştur</button>
+    <div id="roomInfo" class="hidden">
+      <p>Oda kodun:</p><div id="roomCode" class="code"></div>
+      <button id="copyBtn" class="secondary">Kodu kopyala</button>
+      <div class="row"><button id="startBtn">Kamerayı başlat ve paylaş</button></div>
+    </div>
+  </section>
+
+  <section>
+    <h3>İzleyen telefon</h3>
+    <p>Diğer telefonda oluşturulan oda kodunu gir.</p>
+    <div class="row">
+      <input id="joinCode" maxlength="6" placeholder="6 haneli kod">
+      <button id="joinBtn">Odaya katıl</button>
+    </div>
+  </section>
+
+  <div id="status" role="status">Bağlantı bekleniyor.</div>
+  <video id="video" autoplay playsinline controls></video>
+  <div class="row"><button id="stopBtn" class="secondary">Paylaşımı durdur</button></div>
+  <small>Not: İnternetten kullanmak için uygulamayı HTTPS destekleyen bir Node.js sunucusuna dağıtmalısın. Kamera izni güvenli bağlantı (HTTPS) gerektirir. Oda kodunu yalnızca güvendiğin kişiyle paylaş.</small>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const $ = id => document.getElementById(id);
+let room = null, stream = null, pc = null, isHost = false, pendingCandidates = [];
+
+function status(s){ $("status").textContent = s; }
+function makePeer(){
+  if(pc) pc.close();
+  pc = new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+  pc.onicecandidate = e => {
+    if(e.candidate) socket.emit("signal",{candidate:e.candidate});
+  };
+  pc.ontrack = e => {
+    $("video").srcObject = e.streams[0];
+    status("Canlı görüntü bağlı.");
+  };
+  pc.onconnectionstatechange = () => {
+    if(pc && ["disconnected","failed","closed"].includes(pc.connectionState))
+      status("Bağlantı kesildi.");
+  };
+  if(stream) stream.getTracks().forEach(t => pc.addTrack(t, stream));
+}
+async function offer(){
+  if(!pc || !stream) return;
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  socket.emit("signal",{description:pc.localDescription});
+}
+$("createBtn").onclick = () => {
+  socket.emit("create-room", result => {
+    room = result.code; isHost = true;
+    $("roomCode").textContent = room;
+    $("roomInfo").classList.remove("hidden");
+    status("Oda hazır. Diğer telefonun katılmasını bekliyor.");
+  });
+};
+$("copyBtn").onclick = async () => {
+  try { await navigator.clipboard.writeText(room); status("Oda kodu kopyalandı."); }
+  catch { status("Kod: " + room); }
+};
+$("startBtn").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+    $("video").srcObject = stream;
+    status("Kamera açık. Görüntü paylaşımı başlatıldı.");
+    makePeer();
+    socket.emit("camera-ready");
+  } catch(err) {
+    status("Kamera açılamadı: " + err.message);
+  }
+};
+$("joinBtn").onclick = () => {
+  const code = $("joinCode").value.trim().toUpperCase();
+  if(!code){status("Önce oda kodunu gir.");return;}
+  socket.emit("join-room",{code},result=>{
+    if(!result.ok){status(result.error);return;}
+    room=code;isHost=false;makePeer();status("Odaya katıldın. Kamera sahibinin paylaşımı başlatmasını bekle.");
+  });
+};
+socket.on("peer-joined", async () => {
+  status("İzleyen telefon bağlandı.");
+  if(isHost && stream) await offer();
+});
+socket.on("signal", async ({description,candidate}) => {
+  try {
+    if(description){
+      if(!pc) makePeer();
+      await pc.setRemoteDescription(description);
+      if(description.type==="offer"){
+        const answer=await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        socket.emit("signal",{description:pc.localDescription});
+      }
+      for(const c of pendingCandidates) await pc.addIceCandidate(c);
+      pendingCandidates=[];
+    }
+    if(candidate){
+      if(pc && pc.remoteDescription) await pc.addIceCandidate(candidate);
+      else pendingCandidates.push(candidate);
+    }
+  } catch(e){status("Bağlantı kurulamadı: "+e.message);}
+});
+socket.on("peer-left",()=>status("Diğer telefon odadan ayrıldı."));
+$("stopBtn").onclick = () => {
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+  if(pc){pc.close();pc=null;}
+  $("video").srcObject=null;
+  status("Kamera paylaşımı durduruldu.");
+};
+</script>
+</body>
+</html>
